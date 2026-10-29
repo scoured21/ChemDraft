@@ -38,3 +38,4 @@ apps/desktop/src-tauri/resources/ocsr/__pycache__/
 
 # Cloudflare wrangler local state
 .wrangler/
+/result

@@ -1,0 +1,241 @@
+{
+  description = "ChemDraft — Linux development shell, desktop build, and checks";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      rust-overlay,
+    }:
+    let
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+      forAllSystems = nixpkgs.lib.genAttrs systems;
+      # Keep flake-built Linux binaries visibly distinct from an official stable build. The exact
+      # source revision is more useful here than a branch name: `nix build` may run from a copy
+      # without a branch at all.
+      buildLabel =
+        if self ? dirtyShortRev then
+          self.dirtyShortRev
+        else
+          self.shortRev or "unknown";
+      perSystem =
+        system:
+        let
+          pkgs = import nixpkgs {
+            inherit system;
+            overlays = [ (import rust-overlay) ];
+          };
+          inherit (pkgs) lib;
+
+          # rust-toolchain.toml is the single source of truth for the compiler, matching CI and
+          # the macOS/Windows builds.
+          rust = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+
+          rustPlatform = pkgs.makeRustPlatform {
+            cargo = rust;
+            rustc = rust;
+          };
+
+          # Tauri 2's Linux runtime and the native libraries linked by tauri, wry, resvg's
+          # system-fonts feature, and the dialog plugin.
+          nativeLibraries = with pkgs; [
+            alsa-lib
+            at-spi2-atk
+            cairo
+            dbus
+            fontconfig
+            freetype
+            gdk-pixbuf
+            glib
+            gtk3
+            harfbuzz
+            libGL
+            libsoup_3
+            openssl
+            pango
+            webkitgtk_4_1
+            # The OPSIN jlink runtime carries its own JVM but links these system libraries. They
+            # must be in buildInputs so autoPatchelfHook can resolve and record them; otherwise
+            # the packaged JRE fails the fixup with "could not satisfy dependency".
+            cups
+            file
+            lcms2
+            libxinerama
+            libxrandr
+            stdenv.cc.cc.lib
+            zlib
+          ];
+
+          runtimeLibraries = with pkgs; [
+            gsettings-desktop-schemas
+            hicolor-icon-theme
+            shared-mime-info
+          ];
+
+          nativeBuildTools = with pkgs; [
+            gobject-introspection
+            jdk21
+            nodejs_24
+            pkg-config
+            pnpm_10
+            pnpmConfigHook
+            rust
+            wrapGAppsHook3
+          ];
+
+          version = (lib.importJSON ./apps/desktop/src-tauri/tauri.conf.json).version;
+          pname = "chemdraft";
+        in
+        {
+          packages = {
+            default = self.packages.${system}.chemdraft;
+
+            chemdraft = rustPlatform.buildRustPackage {
+              inherit pname version;
+              src = ./.;
+
+              # The Rust crate lives below the pnpm workspace root. `cargoRoot` tells the Cargo
+              # setup hook where the lockfile is; `buildAndTestSubdir` makes `cargo build` run
+              # inside the crate while keeping the target directory at the workspace root.
+              cargoRoot = "apps/desktop/src-tauri";
+              buildAndTestSubdir = "apps/desktop/src-tauri";
+              cargoLock.lockFile = ./apps/desktop/src-tauri/Cargo.lock;
+
+              # pnpm reads its user configuration from $HOME. Nix builds use the non-writable
+              # /homeless-shelter, and package.json declares pnpm@10.12.1, so without a real HOME
+              # pnpm tries to download that exact version and fails. Give it a writable home and
+              # disable pnpm's package-manager self-management before pnpmConfigHook runs.
+              npm_config_manage_package_manager_versions = "false";
+              pnpm_config_manage_package_manager_versions = "false";
+              COREPACK_ENABLE_PROJECT_SPEC = "0";
+              # The production bundle is large; Node's default heap (about 2 GB here) OOMs.
+              NODE_OPTIONS = "--max-old-space-size=6144";
+
+              preConfigure = ''
+                export HOME="$TMPDIR/home"
+                export PNPM_HOME="$TMPDIR/pnpm-home"
+                mkdir -p "$HOME" "$PNPM_HOME"
+              '';
+
+              # The UI is embedded by tauri-build, so it must exist before Cargo runs. Never use
+              # `tauri build` here: its bundler wants dpkg/AppImage tooling and we install a plain
+              # Nix store tree below instead.
+              #
+              # OPSIN (name → structure) runs on the trimmed jlink runtime that the repo builds per
+              # host rather than committing. Building it here keeps that feature live in the Nix
+              # package; without it the capability reports itself unavailable.
+              preBuild = ''
+                export HOME="$TMPDIR/home"
+                export PNPM_HOME="$TMPDIR/pnpm-home"
+                pnpm --filter @chemdraft/desktop build:web
+                node scripts/build-opsin-runtime.mjs
+              '';
+
+              JAVA_HOME = "${pkgs.jdk21.home}";
+              CHEMDRAFT_WORKTREE_LABEL = "chemdraft-nix [${buildLabel}]";
+
+              pnpmDeps = pkgs.fetchPnpmDeps {
+                inherit pname version;
+                src = ./.;
+                pnpm = pkgs.pnpm_10;
+                fetcherVersion = 5;
+                hash = "sha256-3JYk6EpfdqdA8QEvatkupBikWJrZP9fkO2cEBm6xOR8=";
+              };
+
+              nativeBuildInputs = nativeBuildTools ++ [ pkgs.autoPatchelfHook ];
+              buildInputs = nativeLibraries ++ runtimeLibraries;
+
+              doCheck = false;
+              auditable = false;
+
+              # Tauri on Linux resolves its resource directory at `${exe_dir}/../lib/<productName>`
+              # (here $out/bin/../lib/ChemDraft). Keep that name in sync with `productName` in
+              # tauri.conf.json.
+              postInstall = ''
+                mkdir -p "$out/lib/ChemDraft"
+                # The Rust resource lookups are relative to the bundle root and include the
+                # `resources/` segment (for example resources/opsin/opsin-cli-2.9.0.jar), matching
+                # what tauri-bundler produces. Copy the directory, not its contents.
+                cp -r apps/desktop/src-tauri/resources "$out/lib/ChemDraft/"
+
+                install -Dm644 apps/desktop/src-tauri/icons/128x128.png \
+                  "$out/share/icons/hicolor/128x128/apps/chemdraft.png"
+
+                install -Dm644 /dev/stdin "$out/share/applications/chemdraft.desktop" <<'EOF'
+                [Desktop Entry]
+                Type=Application
+                Name=ChemDraft
+                Comment=Lightweight chemical drawing application
+                Exec=chemdraft %f
+                Icon=chemdraft
+                Terminal=false
+                Categories=Science;Chemistry;
+                MimeType=chemical/x-cdxml;
+                EOF
+              '';
+
+              meta = {
+                description = "Lightweight chemical drawing application";
+                homepage = "https://chemdraft.ai";
+                license = lib.licenses.asl20;
+                mainProgram = "chemdraft";
+                platforms = lib.platforms.linux;
+              };
+            };
+          };
+
+          devShells.default = pkgs.mkShell {
+            packages =
+              nativeBuildTools
+              ++ nativeLibraries
+              ++ runtimeLibraries
+              ++ (with pkgs; [
+                # The shellHook derives the worktree label from the checkout.
+                git
+                # Optional Engine 3D sidecar builds.
+                cmake
+                ninja
+              ]);
+
+            shellHook = ''
+              # Keep the worktree label visible in the title and build stamp. scripts/dev.mjs
+              # overrides this with the same value for `pnpm dev`.
+              if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+                export CHEMDRAFT_WORKTREE_LABEL="$(basename "$(git rev-parse --show-toplevel)") [$(git rev-parse --abbrev-ref HEAD)]"
+              fi
+
+              echo "ChemDraft Linux dev shell"
+              echo "  pnpm install                 install workspace dependencies"
+              echo "  pnpm dev                     build and launch the Tauri app"
+              echo "  pnpm --filter @chemdraft/desktop build:web   build only the web UI"
+              echo "  nix build .#chemdraft        build the packaged Linux binary"
+              echo
+              echo "The Linux desktop target is not officially released"
+              echo "(see AGENTS.md and PLAN.md). Clipboard, screen capture,"
+              echo "and the 3D sidecar need Linux implementations or a local sidecar build."
+            '';
+          };
+        };
+    in
+    {
+      packages = forAllSystems (system: (perSystem system).packages);
+      devShells = forAllSystems (system: (perSystem system).devShells);
+      apps = forAllSystems (system: {
+        default = {
+          type = "app";
+          program = "${(perSystem system).packages.chemdraft}/bin/chemdraft";
+        };
+      });
+    };
+}
