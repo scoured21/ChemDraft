@@ -132,6 +132,15 @@
               # `tauri build` here: its bundler wants dpkg/AppImage tooling and we install a plain
               # Nix store tree below instead.
               #
+              # `tauri build` passes `--features tauri/custom-protocol` to Cargo; building the crate
+              # directly skips that. Without the feature tauri-build marks the app as a dev build,
+              # embeds `devUrl` instead of `dist/`, and the window opens on
+              # http://127.0.0.1:5173 with "connection refused". Keep this flag in step with the CLI.
+              cargoBuildFlags = [
+                "--features"
+                "tauri/custom-protocol"
+              ];
+              #
               # OPSIN (name → structure) runs on the trimmed jlink runtime that the repo builds per
               # host rather than committing. Building it here keeps that feature live in the Nix
               # package; without it the capability reports itself unavailable.
