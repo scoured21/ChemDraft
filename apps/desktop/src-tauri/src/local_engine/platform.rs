@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(any(target_os = "macos", windows, test))]
 use super::pins;
 
 /// Shared process platform without the individual engines' package restrictions.
@@ -239,7 +240,11 @@ pub fn free_disk_bytes(path: &Path) -> Result<u64, String> {
         }
         // SAFETY: statvfs returned success and initialized the structure.
         let stats = unsafe { stats.assume_init() };
-        Ok(u64::from(stats.f_bavail).saturating_mul(stats.f_frsize))
+        // `fsblkcnt_t` is `u64` on Linux but `u32` on macOS, so the conversion is only redundant
+        // on Linux. Keep the explicit widening for macOS while allowing the Linux clippy run.
+        #[cfg_attr(target_os = "linux", allow(clippy::useless_conversion))]
+        let available = u64::from(stats.f_bavail);
+        Ok(available.saturating_mul(stats.f_frsize))
     }
     #[cfg(target_os = "windows")]
     {

@@ -36,7 +36,7 @@ describe.skipIf(process.platform === "win32")("run-app shared dev lock guard", (
   }
 
   function runShell(script: string, env: NodeJS.ProcessEnv) {
-    return spawnSync("/bin/bash", ["-c", `${definitions}\n${script}`], { encoding: "utf8", env, timeout: 5000 });
+    return spawnSync("bash", ["-c", `${definitions}\n${script}`], { encoding: "utf8", env, timeout: 5000 });
   }
 
   const probeOnly = `kill() {
@@ -108,7 +108,7 @@ describe.skipIf(process.platform === "win32")("run-app shared dev lock guard", (
     const { lock, env } = lockFixture();
     const interrupted = join(env.TMPDIR!, "interrupted");
     const finish = join(env.TMPDIR!, "finish");
-    const holder = spawn("/bin/bash", ["-c", `${definitions}
+    const holder = spawn("bash", ["-c", `${definitions}
       ${probeOnly}
       acquire_dev_launch_lock
       pgrep() {
@@ -172,7 +172,7 @@ describe.skipIf(process.platform === "win32")("run-app shared dev lock guard", (
     const interrupted = join(directory, "interrupted");
     const descendantStopped = join(directory, "descendant-stopped");
     const finish = join(directory, "finish");
-    writeFileSync(join(directory, "npm"), '#!/bin/bash\nexec "$TEST_NODE" "$TMPDIR/npm.mjs" "$@"\n', { mode: 0o755 });
+    writeFileSync(join(directory, "npm"), '#!/bin/sh\nexec "$TEST_NODE" "$TMPDIR/npm.mjs" "$@"\n', { mode: 0o755 });
     writeFileSync(join(directory, "npm.mjs"), `
       import { spawn } from 'node:child_process';
       import { existsSync, writeFileSync } from 'node:fs';
@@ -195,7 +195,7 @@ describe.skipIf(process.platform === "win32")("run-app shared dev lock guard", (
     `);
     const devPath = source.slice(source.indexOf('\nif [ "$RUN_MODE" = "--dev" ]; then\n'),
       source.indexOf('\nstop_existing_dev_server "$DEV_PORT" ignore-unrelated\n'));
-    const holder = spawn("/bin/bash", ["-c", `${definitions}
+    const holder = spawn("bash", ["-c", `${definitions}
       RUN_MODE=--dev
       acquire_dev_launch_lock
       select_dev_port() { :; }
@@ -327,7 +327,7 @@ describe.skipIf(process.platform === "win32")("run-app shared dev lock guard", (
 
   it("allows only one checkout through while launches overlap", async () => {
     const { lock, env } = lockFixture();
-    const first = spawn("/bin/bash", ["-c", `${definitions}
+    const first = spawn("bash", ["-c", `${definitions}
       ROOT_DIR='/test/first checkout'
       acquire_dev_launch_lock
       printf 'locked\\n'
@@ -355,7 +355,7 @@ describe.skipIf(process.platform === "win32")("run-app shared dev lock guard", (
   });
 
   function check(executable: string, bundleId = "") {
-    return spawnSync("/bin/bash", ["-c", `${definitions}
+    return spawnSync("bash", ["-c", `${definitions}
       pgrep() { printf '12345\\n'; }
       process_executable() { printf '%s\\n' "$TEST_EXECUTABLE"; }
       process_bundle_identifier() { printf '%s\\n' "$TEST_BUNDLE_ID"; }
